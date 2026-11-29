@@ -4,12 +4,14 @@ import hashlib
 import logging
 from pathlib import Path
 import time
+import uuid
+from homeassistant.util import dt as dt_util
 import voluptuous as vol
 from homeassistant.components import panel_custom, frontend, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers.storage import Store
 from homeassistant.exceptions import HomeAssistantError
-from .renderer import save_frame, render_page, number
+from .renderer import save_frame, render_page, number, save_animation, render_animation
 
 DOMAIN = "pixoo_studio"
 _LOGGER = logging.getLogger(__name__)
@@ -17,7 +19,7 @@ DEFAULT = {"device":"", "directory":"pixelart", "pages":[], "interval":15}
 
 async def async_setup(hass, config):
     hass.data[DOMAIN] = {"store":Store(hass,1,DOMAIN), "lock":asyncio.Lock(), "last":0.0, "hash":None, "entry":None}
-    for command in (ws_load, ws_save, ws_send, ws_status, ws_rotation):
+    for command in (ws_load, ws_save, ws_send, ws_status, ws_rotation, ws_page_send, ws_next):
         websocket_api.async_register_command(hass, command)
     await hass.http.async_register_static_paths([StaticPathConfig("/pixoo_studio/panel.js",str(Path(__file__).with_name("panel.js")),False)])
     for name in ("show_page", "resume_rotation", "start_rotation", "stop_rotation"):
@@ -31,7 +33,8 @@ async def async_setup_entry(hass, entry):
     state = hass.data[DOMAIN]
     state["entry"] = entry.entry_id
     state["config"] = await state["store"].async_load() or dict(DEFAULT)
-    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title="Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.3.0", require_admin=True)
+    for page in state["config"].get("pages",[]): page.setdefault("id",uuid.uuid4().hex)
+    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title=None if state["config"].get("hide_sidebar") else "Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.4.0", require_admin=True)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -60,6 +63,7 @@ async def ws_save(hass, connection, msg):
     if len(json.dumps(config)) > 500000 or not isinstance(config.get("pages"),list) or len(config["pages"])>100 or any(not isinstance(p,dict) or not isinstance(p.get("elements"),list) or len(p["elements"])>128 or any(not isinstance(e,dict) for e in p["elements"]) for p in config["pages"]):
         connection.send_error(msg["id"],"invalid_config","Configuration too large or invalid")
         return
+    for page in config["pages"]: page.setdefault("id",uuid.uuid4().hex)
     directory=Path(config.get("directory","pixelart"))
     if directory.is_absolute() or ".." in directory.parts:
         connection.send_error(msg["id"],"invalid_path","Use a relative media directory")
@@ -78,15 +82,18 @@ async def dispatch(hass, pixels, force=False):
             cfg=state["config"]
             device=cfg.get("device")
             if not device: raise HomeAssistantError("Select a Divoom device and save settings first")
-            if len(pixels)!=1024 or any(type(p) is not int or not 0<=p<=0xffffff for p in pixels): raise ValueError("Invalid frame")
+            animated=bool(pixels and isinstance(pixels[0],list))
+            frames=pixels if animated else [pixels]
+            if len(frames)>160 or any(len(f)!=1024 or any(type(p) is not int or not 0<=p<=0xffffff for p in f) for f in frames): raise ValueError("Invalid frame")
             digest=hashlib.sha256(str((device,cfg.get("directory"),pixels)).encode()).hexdigest()
             if digest==state["hash"] and not force: return {"status":"unchanged"}
             directory=cfg.get("directory","pixelart")
             path=hass.config.path(directory,"pixoo_studio_frame.gif")
-            await hass.async_add_executor_job(save_frame,pixels,path)
+            await hass.async_add_executor_job(save_animation if animated else save_frame,pixels,path)
             async with asyncio.timeout(30):
                 await hass.services.async_call("divoom","image",{"device":device,"file":"pixoo_studio_frame.gif"},blocking=True)
             state["hash"]=digest
+            state["preview"]=frames[0]
             return {"status":"sent"}
         finally:
             state["last"]=time.monotonic()
@@ -130,11 +137,11 @@ async def control(hass, name, data):
     if not state["config"].get("device"):
         raise HomeAssistantError("Select a Divoom device first")
     if name=="show_page":
-        matches=[p for p in state["config"].get("pages",[]) if p.get("name")==data["page"]]
+        matches=[p for p in state["config"].get("pages",[]) if p.get("name")==data["page"] or p.get("id")==data["page"]]
         if len(matches)!=1: raise HomeAssistantError("Page name must identify exactly one saved page")
         if matches[0].get("mode")=="disabled": raise HomeAssistantError("Page is disabled")
         # Single replacement slot, no pending queue. Duration begins after successful send.
-        state["override"]={"name":data["page"],"duration":data.get("duration",30),"until":None}
+        state["override"]={"name":matches[0].get("name"),"id":matches[0].get("id"),"duration":data.get("duration",30),"until":None}
     else:
         state["override"]=None
         state["enabled"]=True
@@ -146,7 +153,36 @@ async def render(hass,page):
     for eid in {e.get("entity") for e in page.get("elements",[]) if e.get("entity")}:
         st=hass.states.get(eid)
         if st: snapshot[eid]={"state":st.state,"attributes":dict(st.attributes)}
-    return await hass.async_add_executor_job(render_page,page,snapshot)
+    pictures={}
+    from homeassistant.helpers.aiohttp_client import async_get_clientsession
+    from urllib.parse import urlsplit
+    from io import BytesIO
+    from PIL import Image
+    cache=hass.data[DOMAIN].setdefault("pictures",{})
+    for e in [e for e in page.get("elements",[]) if e.get("type")=="image" and not e.get("hidden")][:4]:
+        eid=e.get("entity"); url=snapshot.get(eid,{}).get("attributes",{}).get("entity_picture","")
+        if not isinstance(url,str): continue
+        u=urlsplit(url)
+        if u.scheme or u.netloc or not u.path.startswith(("/api/media_player_proxy/","/api/image_proxy/")): continue
+        if url in cache and time.monotonic()-cache[url][0]<60: pictures[eid]=cache[url][1]; continue
+        try:
+            base=hass.config.internal_url or f"http://127.0.0.1:{hass.http.server_port}"
+            async with asyncio.timeout(5):
+                async with async_get_clientsession(hass).get(base.rstrip("/")+url,allow_redirects=False) as response:
+                    if response.status!=200: continue
+                    data=bytearray()
+                    async for chunk in response.content.iter_chunked(65536):
+                        data.extend(chunk)
+                        if len(data)>2_000_000: raise ValueError("Image too large")
+            def decode():
+                with Image.open(BytesIO(data)) as im:
+                    if im.width*im.height>4_000_000: raise ValueError("Image too large")
+                    return im.convert("RGB").resize((32,32),Image.Resampling.LANCZOS)
+            pic=await hass.async_add_executor_job(decode)
+            if len(cache)>=16: cache.pop(next(iter(cache)))
+            cache[url]=(time.monotonic(),pic); pictures[eid]=pic
+        except Exception: continue
+    return await hass.async_add_executor_job(render_animation,page,snapshot,dt_util.now(),pictures)
 
 async def rotate(hass,state):
     index=0; failures=0
@@ -158,10 +194,10 @@ async def rotate(hass,state):
             now=time.monotonic()
             if override and override["until"] is not None and now>=override["until"]:
                 state["override"]=None; override=None
-            delay=max(5,min(3600,number(cfg.get("interval"),15)))
+            delay=max(3,min(3600,number(cfg.get("interval"),15)))
             p=None
             if override:
-                p=next((p for p in pages if p.get("name")==override["name"] and p.get("mode")!="disabled"),None)
+                p=next((p for p in pages if (p.get("id")==override.get("id") if override.get("id") else p.get("name")==override["name"]) and p.get("mode")!="disabled"),None)
                 if p is None:
                     state["override"]=None; continue
             elif state.get("enabled"):
@@ -177,7 +213,7 @@ async def rotate(hass,state):
                         pixels=await render(hass,p)
                         if state.get("override") is not override or (not override and not state.get("enabled")): continue
                         await dispatch(hass,pixels)
-                        failures=0; state["error"]=""
+                        failures=0; state["error"]=""; state["current"]=p.get("name"); state["deadline"]=time.monotonic()+delay
                         if override and state.get("override") is override:
                             if override["until"] is None and override["duration"]>0:
                                 override["until"]=time.monotonic()+override["duration"]
@@ -199,7 +235,7 @@ async def rotate(hass,state):
 @websocket_api.async_response
 async def ws_status(hass,connection,msg):
     state=active(hass)
-    connection.send_result(msg["id"],{"running":running(state),"override":(state.get("override") or {}).get("name"),"error":state.get("error","")})
+    connection.send_result(msg["id"],{"running":running(state),"override":(state.get("override") or {}).get("name"),"error":state.get("error",""),"current":state.get("current"),"preview":state.get("preview"),"remaining":max(0,round(state.get("deadline",0)-time.monotonic()))})
 
 @websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/rotation",vol.Required("enabled"):bool})
 @websocket_api.require_admin
@@ -210,3 +246,24 @@ async def ws_rotation(hass,connection,msg):
     except HomeAssistantError as exc:
         connection.send_error(msg["id"],"rotation_failed",str(exc)); return
     connection.send_result(msg["id"],{"running":running(state)})
+
+
+@websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/page_send",vol.Required("page"):dict})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_page_send(hass,connection,msg):
+    try:
+        page=msg["page"]
+        if not isinstance(page.get("elements"),list) or len(page["elements"])>128: raise ValueError("Invalid page")
+        await dispatch(hass,await render(hass,page),True)
+        state=active(hass); state["current"]=page.get("name")
+        connection.send_result(msg["id"],{"status":"sent"})
+    except Exception as exc: connection.send_error(msg["id"],"send_failed",str(exc))
+
+@websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/next"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_next(hass,connection,msg):
+    state=active(hass)
+    if running(state) and not state.get("override"): state["wake"].set()
+    connection.send_result(msg["id"])

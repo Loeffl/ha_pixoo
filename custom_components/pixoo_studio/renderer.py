@@ -29,7 +29,10 @@ def number(value, default=0):
     except (ValueError, TypeError, OverflowError):
         return default
 
-def render_page(page, states):
+def render_page(page, states, now=None, offset=0, pictures=None):
+    from datetime import datetime
+    now = now or datetime.now()
+    pictures = pictures or {}
     from PIL import ImageDraw
     def color(v, default='#ffffff'):
         try: return ImageColor.getrgb(v or default)[:3]
@@ -40,10 +43,17 @@ def render_page(page, states):
         x,y,w,h = map(int,(x,y,w,h))
         if w>0 and h>0: draw.rectangle((x,y,x+w-1,y+h-1),fill=c)
     for e in page.get('elements', [])[:128]:
+        if e.get('hidden'): continue
         x,y = (int(number(e.get(k))) for k in ('x','y'))
         c=color(e.get('color')); kind=e.get('type'); st=states.get(e.get('entity'), {})
         raw=st.get('attributes',{}).get(e['attribute'],'--') if e.get('attribute') else st.get('state','--')
         w,h=(int(number(e.get(k),d)) for k,d in [('width',28),('height',3)])
+        if kind=='image':
+            pic=pictures.get(e.get('entity'))
+            if pic:
+                try: image.paste(pic.resize((max(1,min(32,w)),max(1,min(32,h))),Image.Resampling.LANCZOS), (x,y))
+                except (ValueError, OSError): pass
+            continue
         if kind=='rect': rect(x,y,w,h,c); continue
         if kind=='bar':
             rect(x,y,w,h,(37,37,37)); lo=number(e.get('min')); hi=number(e.get('max'),100)
@@ -66,13 +76,31 @@ def render_page(page, states):
             unit = st.get('attributes',{}).get('unit_of_measurement') if e.get('unitMode')=='auto' else e.get('unitCustom') if e.get('unitMode')=='custom' else None
             formatted = f'{val:.{decimals}f}' if math.isfinite(val) and e.get('decimals')!='auto' else str(raw)
             text=str(e.get('prefix') or '')+formatted+((('' if e.get('unitSpace') is False else ' ')+str(unit)) if unit else '')+str(e.get('suffix') or '')
+        elif kind=='clock':
+            text=('MO','DI','MI','DO','FR','SA','SO')[now.weekday()]+' '+now.strftime('%d.%m.') if e.get('format')=='weekday' else now.strftime({'time':'%H:%M','date':'%d.%m.','full':'%d.%m.%Y'}.get(e.get('format'),'%H:%M'))
         else: text=str(e.get('text') or '')
         text=text.upper()[:64]; scale=int(max(1,min(4,number(e.get('scale'),1)))); tw=max(0,len(text)*4*scale-scale)
         if e.get('align')=='center': x+=(32-tw)//2
         elif e.get('align')=='right': x=32-tw-x
+        if e.get('scroll') and tw>32: x=32-(offset%(tw+40))
         for char in text:
             for row,bits in enumerate(GLYPHS.get(char,GLYPHS['?'])):
                 for col in range(3):
                     if int(bits)&(4>>col): rect(x+col*scale,y+row*scale,scale,scale,c)
             x+=4*scale
     return [(r<<16)|(g<<8)|b for r,g,b in image.getdata()]
+
+
+def save_animation(frames, path):
+    images=[]
+    for pixels in frames[:160]:
+        im=Image.new('RGB',(32,32)); im.putdata([(v>>16,(v>>8)&255,v&255) for v in pixels]); images.append(im)
+    path=Path(path); path.parent.mkdir(parents=True,exist_ok=True); tmp=path.with_suffix('.tmp')
+    images[0].save(tmp,format='GIF',save_all=True,append_images=images[1:],duration=120,loop=0,disposal=2)
+    os.replace(tmp,path)
+
+def render_animation(page,states,now,pictures):
+    first=render_page(page,states,now,0,pictures)
+    if not any(e.get('scroll') and not e.get('hidden') for e in page.get('elements',[])): return first
+    frames=[render_page(page,states,now,i*2,pictures) for i in range(160)]
+    return frames if any(f!=first for f in frames) else first

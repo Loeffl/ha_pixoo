@@ -45,3 +45,33 @@ data:
 Seitennamen müssen eindeutig sein. Dauer 0 hält die Anzeige bis zum nächsten Aufruf oder bis `pixoo_studio.resume_rotation`. Bei zuvor laufender Rotation wird diese nach Ablauf automatisch fortgesetzt; war sie aus, bleibt das zuletzt gesendete Bild stehen. Ein neuer Aufruf ersetzt den alten, ohne Warteschlange. Alert2 kann die Priorisierung übernehmen. `pixoo_studio.start_rotation` und `pixoo_studio.stop_rotation` sind ebenfalls verfügbar. Der Aufruf bestätigt die Anforderung, nicht die physische Übertragung. Der gemeinsame Hintergrundworker hält die bisherigen Sendelimits ein und stoppt nach drei aufeinanderfolgenden Fehlern. Kein Autostart nach Neustart.
 
 Vor dem Update ein Backup erstellen. HACS-Update installieren, HA neu starten und Browser aktualisieren. Die HA-Laufzeit und Browserbedienung müssen vor Ort getestet werden.
+
+## v0.4.0 (Preview)
+
+Update wie bisher, Release `v0.4.0`. Backup vorher; bestehende Integration nicht entfernen. Nach Neustart Browser hart aktualisieren. Seiten-IDs werden beim Laden ergänzt und beim Speichern persistent. `show_page` akzeptiert Namen oder ID. Namen bleiben aus Kompatibilitätsgründen gültig. Alert2 bleibt für Prioritäten zuständig.
+
+### Editor in einem bestehenden Dashboard
+
+In HA unter Einstellungen → Dashboards → Ressourcen (erweiterter Modus ggf. aktivieren) eine JavaScript-Modul-Ressource hinzufügen: `/pixoo_studio/panel.js?v=0.4.0`. Danach in der gewünschten Dashboard-Unteransicht folgende YAML verwenden:
+
+```yaml
+title: Pixoo Studio
+path: pixoo-studio
+subview: true
+type: panel
+cards:
+  - type: custom:pixoo-studio-card
+```
+
+Kompakte Karte: `type: custom:pixoo-status-card`. Zeigt das zuletzt erfolgreich übertragene Bild (bei GIFs erster Frame), Status sowie Start/Stopp und Weiter. Keine direkte Rückmeldung vom physischen Display. Adminrechte bleiben erforderlich. In den Verbindungseinstellungen kann der Seitenleisteneintrag nach einem HA-Neustart ausgeblendet werden. Erst die Karte testen, dann ausblenden.
+
+### Neue Funktionen
+
+- Globales Speichern mit Änderungsindikator, einklappbare Verbindungseinstellungen, kompakteres Layout, begrenzte Farbpicker, Ebenennamen, Sichtbarkeit, Drag & Drop, sofortige Namensaktualisierung in Seitenauswahl, aktuelle Seite und verbleibende Zeit als Status, Weiter-Button. Kein Schutzdialog beim Verlassen. Rotation bleibt global, Minimum jetzt 3 Sekunden; tatsächlicher Wechsel kann durch Übertragungsdauer länger dauern.
+- Uhr-/Datumsebene nutzt HA-Zeitzone ohne Zeitentität. HH:mm, Datum und Wochentag; regelmäßige Aktualisierung bei laufender Rotation, unveränderte Frames werden übersprungen. Keine Sekundenanzeige, kein beliebiges Format. Statische manuelle Übertragung aktualisiert sich nicht automatisch.
+- Dynamisches Bild: Media-Player auswählen, verwendet dessen `entity_picture`. Nur lokale HA-Proxy-Pfade `/api/media_player_proxy/` und `/api/image_proxy/` werden akzeptiert. Keine beliebigen URLs, keine Redirects, maximal 2 MB, 4 Megapixel, vier Bild-Ebenen pro Seite, Cache max. 16 Bilder/60 Sekunden, je Abruf 5 Sekunden Timeout. Proxy muss mit vorhandener URL (inkl. Token) erreichbar sein; sonst bleibt die Ebene leer. Music Assistant muss in HA ein entsprechendes Attribut bereitstellen. Vorschau kann von Backend abweichen. Bei Problemen mit Proxy-Authentifizierung oder HA-interner URL bitte Protokolle/Attribut prüfen (Token nicht veröffentlichen).
+- Optionale Laufschrift auf Text-/Sensor-Ebenen: animiertes GIF, feste 120 ms pro Frame, 2 Pixel Schritt, maximal 160 Frames. Statische Vorschau; Unterstützung durch Pixoo/Divoom muss vor Ort getestet werden. Kein Streaming einzelner Frames. Keine einstellbare Geschwindigkeit oder Pause in dieser Version. Lange Seitenrotation kann Animation unterbrechen.
+
+### Teststand
+
+Python-/JS-Syntax und lokale Renderer-Tests; keine HAOS- oder Browser-Laufzeittests. Zuerst gespeicherte Seiten, manuelles Senden, Uhr, Rotation und Aktionen testen, dann Albumcover/GIF und Dashboard-Karten. Keine neuen Python-Pakete. GIF-Erzeugung kann mehr CPU benötigen als statische Frames. Bei Problemen auf v0.3.0 zurückgehen, bei Bedarf Backup wiederherstellen.
