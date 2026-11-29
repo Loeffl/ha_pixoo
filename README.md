@@ -1,6 +1,16 @@
-# Pixoo Studio 0.2.0 (Preview)
+# Pixoo Studio 0.2.1 (Preview)
 
 Visueller 32×32-Editor für Home Assistant und Pixoo-Max. Benötigt die bestehende [Divoom-Integration](https://github.com/d03n3rfr1tz3/hass-divoom). Keine neue Bluetooth-Firmware oder Cloud.
+
+## Update von 0.1.0
+
+1. Home-Assistant-Backup erstellen. Optional `/config/.storage/pixoo_studio` separat sichern (nicht manuell bearbeiten, während HA läuft).
+2. Alle Dateien dieses Repositorys in den Root des bisherigen GitHub-Repositories übernehmen. Bestehende eigene Dokumentations-URL in `manifest.json` beibehalten. Release `v0.2.1` erstellen, falls Releases verwendet werden.
+3. HACS → Pixoo Studio → aktualisieren bzw. erneut herunterladen. HA neu starten, Browser hart aktualisieren (Strg+F5).
+4. Die bestehende Integration **nicht löschen**. Die gespeicherten Seiten und Geräte-/Pfadangaben nutzen denselben Storage-Schlüssel und dieselbe Version wie 0.1.0.
+5. Erst einen manuellen Frame senden. Dann Rotation starten und Panel schließen. Rotation nach dem Test wieder stoppen.
+
+Neuinstallation: Repository als benutzerdefinierte Integration in HACS hinzufügen, installieren, HA neu starten, Einstellungen → Geräte & Dienste → Pixoo Studio hinzufügen. Alternativ den Ordner `custom_components/pixoo_studio` nach `/config/custom_components/` kopieren.
 
 ## Bedienung
 
@@ -20,3 +30,18 @@ Bei Problemen Rotation stoppen, HA-Protokoll prüfen. Für Rollback v0.1.0 wiede
 ## Tests
 
 `python -m unittest discover -s tests` · `node --check custom_components/pixoo_studio/panel.js` · `python -m compileall custom_components`.
+
+## v0.3.0
+
+Bestehende Seiten behalten ihre Reihenfolge und Bedingungen. Seiten ohne bisherige Bedingung rotieren weiterhin. Neue Seiten können immer, bedingt, nur auf Abruf oder deaktiviert sein. Sensor-Einheiten, Nachkommastellen und Ebenenliste wurden verbessert. Die Rotationszeit ist weiterhin global.
+
+```yaml
+action: pixoo_studio.show_page
+data:
+  page: "Druck fertig"
+  duration: 30
+```
+
+Seitennamen müssen eindeutig sein. Dauer 0 hält die Anzeige bis zum nächsten Aufruf oder bis `pixoo_studio.resume_rotation`. Bei zuvor laufender Rotation wird diese nach Ablauf automatisch fortgesetzt; war sie aus, bleibt das zuletzt gesendete Bild stehen. Ein neuer Aufruf ersetzt den alten, ohne Warteschlange. Alert2 kann die Priorisierung übernehmen. `pixoo_studio.start_rotation` und `pixoo_studio.stop_rotation` sind ebenfalls verfügbar. Der Aufruf bestätigt die Anforderung, nicht die physische Übertragung. Der gemeinsame Hintergrundworker hält die bisherigen Sendelimits ein und stoppt nach drei aufeinanderfolgenden Fehlern. Kein Autostart nach Neustart.
+
+Vor dem Update ein Backup erstellen. HACS-Update installieren, HA neu starten und Browser aktualisieren. Die HA-Laufzeit und Browserbedienung müssen vor Ort getestet werden.

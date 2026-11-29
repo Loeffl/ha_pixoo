@@ -20,13 +20,18 @@ async def async_setup(hass, config):
     for command in (ws_load, ws_save, ws_send, ws_status, ws_rotation):
         websocket_api.async_register_command(hass, command)
     await hass.http.async_register_static_paths([StaticPathConfig("/pixoo_studio/panel.js",str(Path(__file__).with_name("panel.js")),False)])
+    for name in ("show_page", "resume_rotation", "start_rotation", "stop_rotation"):
+        async def handler(call, name=name):
+            await control(hass, name, call.data)
+        schema = vol.Schema({vol.Required("page"):str, vol.Optional("duration",default=30):vol.All(vol.Coerce(int),vol.Range(min=0,max=86400))}) if name=="show_page" else vol.Schema({})
+        hass.services.async_register(DOMAIN,name,handler,schema=schema)
     return True
 
 async def async_setup_entry(hass, entry):
     state = hass.data[DOMAIN]
     state["entry"] = entry.entry_id
     state["config"] = await state["store"].async_load() or dict(DEFAULT)
-    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title="Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.2.0", require_admin=True)
+    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title="Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.3.0", require_admin=True)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -94,67 +99,114 @@ async def ws_send(hass, connection, msg):
     except Exception as exc: connection.send_error(msg["id"],"send_failed",str(exc) or type(exc).__name__)
 
 def running(state):
-    task=state.get("rotation")
-    return bool(task and not task.done() and state.get("enabled"))
+    return bool(state.get("enabled") and state.get("rotation") and not state["rotation"].done())
+
+def eligible(page, states):
+    mode=page.get("mode") or ("conditional" if page.get("condition") else "rotation")
+    if mode=="rotation": return True
+    if mode!="conditional" or not page.get("condition"): return False
+    st=states.get(page["condition"])
+    return bool(st and st.state==page.get("equals"))
 
 async def stop_rotation(state):
     state["enabled"]=False
+    state["override"]=None
     task=state.get("rotation")
     if task and not task.done():
-        # Wake sleeping rotation; do not cancel a Divoom send in progress.
         state["wake"].set()
         await task
     state["rotation"]=None
 
+def ensure_worker(hass,state):
+    if not state.get("rotation") or state["rotation"].done():
+        state["wake"]=asyncio.Event()
+        state["rotation"]=hass.async_create_background_task(rotate(hass,state),"pixoo_studio_rotation")
+    else: state["wake"].set()
+
+async def control(hass, name, data):
+    state=active(hass)
+    if name=="stop_rotation":
+        await stop_rotation(state); return
+    if not state["config"].get("device"):
+        raise HomeAssistantError("Select a Divoom device first")
+    if name=="show_page":
+        matches=[p for p in state["config"].get("pages",[]) if p.get("name")==data["page"]]
+        if len(matches)!=1: raise HomeAssistantError("Page name must identify exactly one saved page")
+        if matches[0].get("mode")=="disabled": raise HomeAssistantError("Page is disabled")
+        # Single replacement slot, no pending queue. Duration begins after successful send.
+        state["override"]={"name":data["page"],"duration":data.get("duration",30),"until":None}
+    else:
+        state["override"]=None
+        state["enabled"]=True
+    state["error"]=""
+    ensure_worker(hass,state)
+
+async def render(hass,page):
+    snapshot={}
+    for eid in {e.get("entity") for e in page.get("elements",[]) if e.get("entity")}:
+        st=hass.states.get(eid)
+        if st: snapshot[eid]={"state":st.state,"attributes":dict(st.attributes)}
+    return await hass.async_add_executor_job(render_page,page,snapshot)
+
 async def rotate(hass,state):
     index=0; failures=0
     try:
-        while state.get("enabled") and state.get("entry"):
+        while state.get("entry") and (state.get("enabled") or state.get("override")):
+            state["wake"].clear()
             cfg=state["config"]; pages=cfg.get("pages",[])
-            eligible=[]
-            for p in pages:
-                condition=p.get("condition")
-                st=hass.states.get(condition) if condition else None
-                if not condition or (st and st.state==p.get("equals")): eligible.append(p)
-            if eligible and not state["lock"].locked() and time.monotonic()-state["last"]>=3:
-                p=eligible[index%len(eligible)]; index+=1
-                ids={e.get("entity") for e in p.get("elements",[]) if e.get("entity")}
-                snapshot={}
-                for eid in ids:
-                    st=hass.states.get(eid)
-                    if st: snapshot[eid]={"state":st.state,"attributes":dict(st.attributes)}
-                try:
-                    pixels=await hass.async_add_executor_job(render_page,p,snapshot)
-                    if not state.get("enabled"): break
-                    await dispatch(hass,pixels)
-                    failures=0; state["error"]=""
-                except Exception as exc:
-                    failures+=1; state["error"]=str(exc) or type(exc).__name__
-                    _LOGGER.warning("Pixoo rotation: %s",state["error"])
-                    if failures>=3: break
-            try: await asyncio.wait_for(state["wake"].wait(),timeout=max(5,min(3600,number(cfg.get("interval"),15))))
+            override=state.get("override")
+            now=time.monotonic()
+            if override and override["until"] is not None and now>=override["until"]:
+                state["override"]=None; override=None
+            delay=max(5,min(3600,number(cfg.get("interval"),15)))
+            p=None
+            if override:
+                p=next((p for p in pages if p.get("name")==override["name"] and p.get("mode")!="disabled"),None)
+                if p is None:
+                    state["override"]=None; continue
+            elif state.get("enabled"):
+                available=[p for p in pages if eligible(p,hass.states)]
+                if available: p=available[index%len(available)]
+            else: break
+            if p is not None:
+                remaining=3-(now-state["last"])
+                if state["lock"].locked() or remaining>0:
+                    delay=max(.2,min(3,remaining if remaining>0 else 1))
+                else:
+                    try:
+                        pixels=await render(hass,p)
+                        if state.get("override") is not override or (not override and not state.get("enabled")): continue
+                        await dispatch(hass,pixels)
+                        failures=0; state["error"]=""
+                        if override and state.get("override") is override:
+                            if override["until"] is None and override["duration"]>0:
+                                override["until"]=time.monotonic()+override["duration"]
+                        elif not override: index+=1
+                    except Exception as exc:
+                        failures+=1; state["error"]=str(exc) or type(exc).__name__
+                        _LOGGER.warning("Pixoo display: %s",state["error"])
+                        if failures>=3: break
+            if override and override["until"] is not None:
+                delay=min(delay,max(.05,override["until"]-time.monotonic()))
+            try: await asyncio.wait_for(state["wake"].wait(),timeout=delay)
             except TimeoutError: pass
-    finally: state["enabled"]=False
+    finally:
+        state["enabled"]=False
+        state["override"]=None
 
 @websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/status"})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_status(hass,connection,msg):
     state=active(hass)
-    connection.send_result(msg["id"],{"running":running(state),"error":state.get("error","")})
+    connection.send_result(msg["id"],{"running":running(state),"override":(state.get("override") or {}).get("name"),"error":state.get("error","")})
 
 @websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/rotation",vol.Required("enabled"):bool})
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_rotation(hass,connection,msg):
     state=active(hass)
-    if msg["enabled"]:
-        if not running(state):
-            if state.get("rotation") and not state["rotation"].done():
-                connection.send_error(msg["id"],"busy","Rotation is stopping"); return
-            if not state["config"].get("device"):
-                connection.send_error(msg["id"],"missing_device","Select device first"); return
-            state["enabled"]=True; state["wake"]=asyncio.Event(); state["error"]=""
-            state["rotation"]=hass.async_create_background_task(rotate(hass,state),"pixoo_studio_rotation")
-    else: await stop_rotation(state)
+    try: await control(hass,"start_rotation" if msg["enabled"] else "stop_rotation",{})
+    except HomeAssistantError as exc:
+        connection.send_error(msg["id"],"rotation_failed",str(exc)); return
     connection.send_result(msg["id"],{"running":running(state)})

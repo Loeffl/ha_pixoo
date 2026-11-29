@@ -63,7 +63,9 @@ def render_page(page, states):
             continue
         if kind=='sensor':
             val=number(raw,float('nan')); decimals=int(max(0,min(3,number(e.get('decimals')))))
-            text=str(e.get('prefix') or '')+(f'{val:.{decimals}f}' if math.isfinite(val) else str(raw))+str(e.get('suffix') or '')
+            unit = st.get('attributes',{}).get('unit_of_measurement') if e.get('unitMode')=='auto' else e.get('unitCustom') if e.get('unitMode')=='custom' else None
+            formatted = f'{val:.{decimals}f}' if math.isfinite(val) and e.get('decimals')!='auto' else str(raw)
+            text=str(e.get('prefix') or '')+formatted+((('' if e.get('unitSpace') is False else ' ')+str(unit)) if unit else '')+str(e.get('suffix') or '')
         else: text=str(e.get('text') or '')
         text=text.upper()[:64]; scale=int(max(1,min(4,number(e.get('scale'),1)))); tw=max(0,len(text)*4*scale-scale)
         if e.get('align')=='center': x+=(32-tw)//2

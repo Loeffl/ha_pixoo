@@ -1,0 +1,27 @@
+show_page:
+  name: Seite anzeigen
+  description: Zeigt eine gespeicherte Seite an und unterbricht die Rotation. Der letzte Aufruf gewinnt.
+  fields:
+    page:
+      name: Seitenname
+      required: true
+      selector:
+        text:
+    duration:
+      name: Dauer in Sekunden (0 = bis Widerruf)
+      default: 30
+      selector:
+        number:
+          min: 0
+          max: 86400
+          mode: box
+          unit_of_measurement: s
+resume_rotation:
+  name: Rotation fortsetzen
+  description: Beendet die temporäre Anzeige und startet die normale Rotation.
+start_rotation:
+  name: Rotation starten
+  description: Startet die normale Rotation.
+stop_rotation:
+  name: Rotation stoppen
+  description: Stoppt Rotation und temporäre Anzeige. Das letzte Bild bleibt sichtbar.

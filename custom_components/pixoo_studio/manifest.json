@@ -1,1 +1,1 @@
-{"domain":"pixoo_studio","name":"Pixoo Studio","version":"0.2.0","config_flow":true,"documentation":"https://github.com/topics/pixoo","codeowners":[],"dependencies":["frontend","http","panel_custom","divoom"],"iot_class":"local_push","requirements":[]}
+{"domain":"pixoo_studio","name":"Pixoo Studio","version":"0.3.0","config_flow":true,"documentation":"https://github.com/topics/pixoo","codeowners":[],"dependencies":["frontend","http","panel_custom","divoom"],"iot_class":"local_push","requirements":[]}

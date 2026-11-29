@@ -36,3 +36,9 @@ class Pages(unittest.TestCase):
     def test_threshold(self):
         f=self.frame({'type':'bar','entity':'sensor.x','width':10,'height':1,'threshold':20,'highColor':'#ff0000','color':'#00ff00','max':30},states={'sensor.x':{'state':'21'}})
         self.assertEqual(f.count(0xff0000),7)
+    def test_sensor_unit(self):
+        e={'type':'sensor','entity':'sensor.temp','decimals':1,'unitMode':'auto','unitSpace':False}
+        states={'sensor.temp':{'state':'20.5','attributes':{'unit_of_measurement':'°C'}}}
+        self.assertEqual(self.frame(e,states=states),self.frame({'type':'text','text':'20.5°C'}))
+    def test_legacy_sensor(self):
+        self.assertEqual(self.frame({'type':'sensor','entity':'sensor.x','suffix':'W'},states={'sensor.x':{'state':'38'}}),self.frame({'type':'text','text':'38W'}))
