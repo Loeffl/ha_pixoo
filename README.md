@@ -2,16 +2,6 @@
 
 Visueller 32×32-Editor für Home Assistant und Pixoo-Max. Benötigt die bestehende [Divoom-Integration](https://github.com/d03n3rfr1tz3/hass-divoom). Keine neue Bluetooth-Firmware oder Cloud.
 
-## Update von 0.1.0
-
-1. Home-Assistant-Backup erstellen. Optional `/config/.storage/pixoo_studio` separat sichern (nicht manuell bearbeiten, während HA läuft).
-2. Alle Dateien dieses Repositorys in den Root des bisherigen GitHub-Repositories übernehmen. Bestehende eigene Dokumentations-URL in `manifest.json` beibehalten. Release `v0.2.0` erstellen, falls Releases verwendet werden.
-3. HACS → Pixoo Studio → aktualisieren bzw. erneut herunterladen. HA neu starten, Browser hart aktualisieren (Strg+F5).
-4. Die bestehende Integration **nicht löschen**. Die gespeicherten Seiten und Geräte-/Pfadangaben nutzen denselben Storage-Schlüssel und dieselbe Version wie 0.1.0.
-5. Erst einen manuellen Frame senden. Dann Rotation starten und Panel schließen. Rotation nach dem Test wieder stoppen.
-
-Neuinstallation: Repository als benutzerdefinierte Integration in HACS hinzufügen, installieren, HA neu starten, Einstellungen → Geräte & Dienste → Pixoo Studio hinzufügen. Alternativ den Ordner `custom_components/pixoo_studio` nach `/config/custom_components/` kopieren.
-
 ## Bedienung
 
 - Verbindung: bisher funktionierenden Divoom-Namen beibehalten. Die Auswahl bietet zusätzlich Kandidaten aus Divoom-Notify-Aktionen und ggf. Geräte-Registry; keine garantierte Erkennung sämtlicher Divoom-Geräte. Bei Bedarf manuell den Wert aus `divoom.image` / `data.device` eintragen. Medienverzeichnis wie zuvor, relativ zu `/config`.
