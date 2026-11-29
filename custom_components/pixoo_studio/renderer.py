@@ -29,6 +29,23 @@ def number(value, default=0):
     except (ValueError, TypeError, OverflowError):
         return default
 
+def media_values(st, now):
+    from datetime import datetime, timezone
+    a=st.get('attributes',{}); duration=number(a.get('media_duration')); pos=number(a.get('media_position'))
+    if st.get('state')=='playing' and a.get('media_position_updated_at'):
+        try:
+            stamp=datetime.fromisoformat(str(a['media_position_updated_at']).replace('Z','+00:00'))
+            pos+=max(0,(now.astimezone(timezone.utc)-stamp).total_seconds())
+        except (ValueError,TypeError): pass
+    pos=max(0,min(duration,pos))
+    return pos,max(0,duration-pos),duration
+
+def glyph_geometry(char, compact):
+    g=GLYPHS.get(char,GLYPHS['?'])
+    if not compact: return g,0,3
+    cols=[i for i in range(3) if any(int(b)&(4>>i) for b in g)]
+    return g,min(cols) if cols else 0,max(cols)-min(cols)+1 if cols else 1
+
 def render_page(page, states, now=None, offset=0, pictures=None):
     from datetime import datetime
     now = now or datetime.now()
@@ -47,16 +64,21 @@ def render_page(page, states, now=None, offset=0, pictures=None):
         x,y = (int(number(e.get(k))) for k in ('x','y'))
         c=color(e.get('color')); kind=e.get('type'); st=states.get(e.get('entity'), {})
         raw=st.get('attributes',{}).get(e['attribute'],'--') if e.get('attribute') else st.get('state','--')
+        pos,remaining,duration=media_values(st,now)
+        source=e.get('mediaSource')
+        if source=='position': raw=pos if duration>0 else '--'
+        elif source=='remaining': raw=remaining if duration>0 else '--'
         w,h=(int(number(e.get(k),d)) for k,d in [('width',28),('height',3)])
         if kind=='image':
-            pic=pictures.get(e.get('entity'))
+            pic=pictures.get(str(e.get('entity'))+'|'+(e.get('attribute') or ''),pictures.get(e.get('entity')))
             if pic:
                 try: image.paste(pic.resize((max(1,min(32,w)),max(1,min(32,h))),Image.Resampling.LANCZOS), (x,y))
                 except (ValueError, OSError): pass
             continue
         if kind=='rect': rect(x,y,w,h,c); continue
         if kind=='bar':
-            rect(x,y,w,h,(37,37,37)); lo=number(e.get('min')); hi=number(e.get('max'),100)
+            rect(x,y,w,h,(37,37,37)); lo=number(e.get('min')); hi=duration if source in ('position','remaining') else number(st.get('attributes',{}).get(e['maxAttribute']),100) if e.get('maxAttribute') else number(e.get('max'),100)
+            if e.get('minAttribute'): lo=number(st.get('attributes',{}).get(e['minAttribute']))
             val=number(raw,float('nan')); f=max(0,min(1,(val-lo)/(hi-lo or 1))) if math.isfinite(val) else 0
             if e.get('threshold') not in ('',None) and val>=number(e['threshold']): c=color(e.get('highColor'),e.get('color') or '#ffffff')
             n,m=math.floor(w*f+.5),math.floor(h*f+.5)
@@ -75,32 +97,34 @@ def render_page(page, states, now=None, offset=0, pictures=None):
             val=number(raw,float('nan')); decimals=int(max(0,min(3,number(e.get('decimals')))))
             unit = st.get('attributes',{}).get('unit_of_measurement') if e.get('unitMode')=='auto' else e.get('unitCustom') if e.get('unitMode')=='custom' else None
             formatted = f'{val:.{decimals}f}' if math.isfinite(val) and e.get('decimals')!='auto' else str(raw)
+            if e.get('timeFormat')=='mmss' and math.isfinite(val): formatted=f'{int(max(0,val))//60:02d}:{int(max(0,val))%60:02d}'
             text=str(e.get('prefix') or '')+formatted+((('' if e.get('unitSpace') is False else ' ')+str(unit)) if unit else '')+str(e.get('suffix') or '')
         elif kind=='clock':
-            text=('MO','DI','MI','DO','FR','SA','SO')[now.weekday()]+' '+now.strftime('%d.%m.') if e.get('format')=='weekday' else now.strftime({'time':'%H:%M','date':'%d.%m.','full':'%d.%m.%Y'}.get(e.get('format'),'%H:%M'))
+            text=('MO','DI','MI','DO','FR','SA','SO')[now.weekday()]+' '+now.strftime('%d.%m.') if e.get('format')=='weekday' else now.strftime({'time':'%H:%M','date':'%d.%m.','full':'%d.%m.%Y','short':'%d.%m.%y'}.get(e.get('format'),'%H:%M'))
         else: text=str(e.get('text') or '')
-        text=text.upper()[:64]; scale=int(max(1,min(4,number(e.get('scale'),1)))); tw=max(0,len(text)*4*scale-scale)
+        text=text.upper()[:64]; scale=int(max(1,min(4,number(e.get('scale'),1)))); compact=e.get('font')=='compact'; tw=max(0,(sum(glyph_geometry(ch,compact)[2]+1 for ch in text)-1)*scale)
         if e.get('align')=='center': x+=(32-tw)//2
         elif e.get('align')=='right': x=32-tw-x
-        if e.get('scroll') and tw>32: x=32-(offset%(tw+40))
+        if e.get('scroll') and tw>32: x=32-int(offset*(tw+32))
         for char in text:
-            for row,bits in enumerate(GLYPHS.get(char,GLYPHS['?'])):
-                for col in range(3):
-                    if int(bits)&(4>>col): rect(x+col*scale,y+row*scale,scale,scale,c)
-            x+=4*scale
+            g,left,width=glyph_geometry(char,compact)
+            for row,bits in enumerate(g):
+                for col in range(left,left+width):
+                    if int(bits)&(4>>col): rect(x+(col-left)*scale,y+row*scale,scale,scale,c)
+            x+=(width+1)*scale
     return [(r<<16)|(g<<8)|b for r,g,b in image.getdata()]
 
 
 def save_animation(frames, path):
     images=[]
-    for pixels in frames[:160]:
+    for pixels in frames[:60]:
         im=Image.new('RGB',(32,32)); im.putdata([(v>>16,(v>>8)&255,v&255) for v in pixels]); images.append(im)
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True); tmp=path.with_suffix('.tmp')
-    images[0].save(tmp,format='GIF',save_all=True,append_images=images[1:],duration=120,loop=0,disposal=2)
+    images[0].save(tmp,format='GIF',save_all=True,append_images=images[1:],duration=150,loop=0,disposal=2,optimize=False)
     os.replace(tmp,path)
 
 def render_animation(page,states,now,pictures):
     first=render_page(page,states,now,0,pictures)
     if not any(e.get('scroll') and not e.get('hidden') for e in page.get('elements',[])): return first
-    frames=[render_page(page,states,now,i*2,pictures) for i in range(160)]
+    frames=[render_page(page,states,now,i/59,pictures) for i in range(60)]
     return frames if any(f!=first for f in frames) else first

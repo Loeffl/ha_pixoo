@@ -34,7 +34,7 @@ async def async_setup_entry(hass, entry):
     state["entry"] = entry.entry_id
     state["config"] = await state["store"].async_load() or dict(DEFAULT)
     for page in state["config"].get("pages",[]): page.setdefault("id",uuid.uuid4().hex)
-    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title=None if state["config"].get("hide_sidebar") else "Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.4.0", require_admin=True)
+    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title="Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.5.0", require_admin=True)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -84,7 +84,7 @@ async def dispatch(hass, pixels, force=False):
             if not device: raise HomeAssistantError("Select a Divoom device and save settings first")
             animated=bool(pixels and isinstance(pixels[0],list))
             frames=pixels if animated else [pixels]
-            if len(frames)>160 or any(len(f)!=1024 or any(type(p) is not int or not 0<=p<=0xffffff for p in f) for f in frames): raise ValueError("Invalid frame")
+            if len(frames)>60 or any(len(f)!=1024 or any(type(p) is not int or not 0<=p<=0xffffff for p in f) for f in frames): raise ValueError("Invalid frame")
             digest=hashlib.sha256(str((device,cfg.get("directory"),pixels)).encode()).hexdigest()
             if digest==state["hash"] and not force: return {"status":"unchanged"}
             directory=cfg.get("directory","pixelart")
@@ -154,22 +154,26 @@ async def render(hass,page):
         st=hass.states.get(eid)
         if st: snapshot[eid]={"state":st.state,"attributes":dict(st.attributes)}
     pictures={}
+    hass.data[DOMAIN]["image_error"]=""
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
     from urllib.parse import urlsplit
     from io import BytesIO
     from PIL import Image
     cache=hass.data[DOMAIN].setdefault("pictures",{})
     for e in [e for e in page.get("elements",[]) if e.get("type")=="image" and not e.get("hidden")][:4]:
-        eid=e.get("entity"); url=snapshot.get(eid,{}).get("attributes",{}).get("entity_picture","")
+        eid=e.get("entity"); attrs=snapshot.get(eid,{}).get("attributes",{}); url=attrs.get(e.get("attribute")) if e.get("attribute") else attrs.get("entity_picture_local") or attrs.get("entity_picture","")
         if not isinstance(url,str): continue
         u=urlsplit(url)
-        if u.scheme or u.netloc or not u.path.startswith(("/api/media_player_proxy/","/api/image_proxy/")): continue
-        if url in cache and time.monotonic()-cache[url][0]<60: pictures[eid]=cache[url][1]; continue
+        if u.scheme or u.netloc or not u.path.startswith(("/api/media_player_proxy/","/api/image_proxy/")):
+            hass.data[DOMAIN]["image_error"]="Nicht unterstützte Bildquelle: "+str(eid)
+            continue
+        key=eid+"|"+(e.get("attribute") or "")
+        if url in cache and time.monotonic()-cache[url][0]<60: pictures[key]=cache[url][1]; continue
         try:
             base=hass.config.internal_url or f"http://127.0.0.1:{hass.http.server_port}"
             async with asyncio.timeout(5):
                 async with async_get_clientsession(hass).get(base.rstrip("/")+url,allow_redirects=False) as response:
-                    if response.status!=200: continue
+                    if response.status!=200: raise ValueError(f"Image proxy HTTP {response.status}")
                     data=bytearray()
                     async for chunk in response.content.iter_chunked(65536):
                         data.extend(chunk)
@@ -180,8 +184,10 @@ async def render(hass,page):
                     return im.convert("RGB").resize((32,32),Image.Resampling.LANCZOS)
             pic=await hass.async_add_executor_job(decode)
             if len(cache)>=16: cache.pop(next(iter(cache)))
-            cache[url]=(time.monotonic(),pic); pictures[eid]=pic
-        except Exception: continue
+            cache[url]=(time.monotonic(),pic); pictures[key]=pic
+        except Exception as exc:
+            _LOGGER.debug("Image proxy failed for %s: %s",eid,type(exc).__name__)
+            hass.data[DOMAIN]["image_error"]="Bildabruf fehlgeschlagen: "+str(eid)
     return await hass.async_add_executor_job(render_animation,page,snapshot,dt_util.now(),pictures)
 
 async def rotate(hass,state):
@@ -235,7 +241,7 @@ async def rotate(hass,state):
 @websocket_api.async_response
 async def ws_status(hass,connection,msg):
     state=active(hass)
-    connection.send_result(msg["id"],{"running":running(state),"override":(state.get("override") or {}).get("name"),"error":state.get("error",""),"current":state.get("current"),"preview":state.get("preview"),"remaining":max(0,round(state.get("deadline",0)-time.monotonic()))})
+    connection.send_result(msg["id"],{"running":running(state),"override":(state.get("override") or {}).get("name"),"error":state.get("error","") or state.get("image_error",""),"current":state.get("current"),"preview":state.get("preview"),"remaining":max(0,round(state.get("deadline",0)-time.monotonic()))})
 
 @websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/rotation",vol.Required("enabled"):bool})
 @websocket_api.require_admin

@@ -9,8 +9,10 @@ Pixoo Studio is a Home Assistant custom integration for designing and displaying
 - Progress bars with configurable ranges, directions and threshold colors.
 - Pixel art drawing and static image import.
 - Clock and date layers using the Home Assistant time zone, without a time sensor.
-- Dynamic images from supported Home Assistant image proxy paths, including media player album artwork (experimental).
-- Optional animated scrolling text (experimental).
+- Dynamic images from supported Home Assistant image proxy paths, including media player album artwork using the local HA proxy (experimental).
+- Optional animated scrolling text (experimental, up to 60 frames).
+- Compact proportional pixel font and media playback progress / remaining time.
+- Theme-aware editor, layer controls and status card.
 - Multiple display pages with automatic server-side rotation, conditional visibility and on-demand pages.
 - Home Assistant actions for automation-driven display overrides.
 - Standalone sidebar editor, embeddable dashboard editor and compact status card.
@@ -51,7 +53,7 @@ Rotation runs on the Home Assistant server, including when the browser is closed
 Add the following resource under **Settings → Dashboards → Resources** as a JavaScript module:
 
 ```text
-/pixoo_studio/panel.js?v=0.4.0
+/pixoo_studio/panel.js?v=0.5.0
 ```
 
 Full editor as a dashboard subview:
@@ -63,6 +65,7 @@ subview: true
 type: panel
 cards:
   - type: custom:pixoo-studio-card
+    show_header: false
 ```
 
 Compact status card:
@@ -71,7 +74,7 @@ Compact status card:
 type: custom:pixoo-status-card
 ```
 
-The status card displays the last successfully transmitted image, rotation status and playback controls. It does not read back the physical display. Editor access requires administrator permissions. The standalone sidebar entry can be disabled in the connection settings (requires a restart).
+The status card displays the last successfully transmitted image, rotation status and playback controls. It does not read back the physical display. Editor access requires administrator permissions. Use Home Assistant’s native sidebar customization to hide the standalone entry. Set `show_header: false` on the editor card to hide its header, and optionally `editor_path` on the status card to link to a custom dashboard subview.
 
 ## Automation actions
 
@@ -96,11 +99,11 @@ data:
 ## Limitations
 
 - Designed for the 32 × 32 Pixoo-Max; other Divoom models are not verified.
-- Dynamic artwork supports local HA media player and image proxy paths only. Availability depends on the source entity and proxy authentication.
-- Scrolling text uses animated GIFs with fixed timing; device playback support may vary. The editor preview is static.
+- Dynamic artwork supports local HA media player and image proxy paths only, preferring `entity_picture_local` by default. Direct external URLs are intentionally not fetched. Availability depends on proxy authentication.
+- Scrolling text uses animated GIFs with fixed timing and at most 60 frames; device playback support may vary. The editor preview is static.
 - Clock updates require active rotation; manually transmitted static pages do not refresh automatically.
 - Transfers are serialized and rate-limited. Unchanged automatic frames are skipped, and rotation stops after three consecutive errors.
-- Version 0.4.0 is a preview; the new dashboard cards, dynamic artwork and animated GIF playback have not yet been verified on a running HAOS installation.
+- Version 0.5.0 is a preview. Dynamic artwork and animated GIF playback are experimental.
 
 ## Development
 
