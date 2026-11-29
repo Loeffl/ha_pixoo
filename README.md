@@ -46,14 +46,14 @@ Copy `custom_components/pixoo_studio` into the Home Assistant configuration dire
 | On demand | Displayed only when explicitly requested |
 | Disabled | Retained but excluded from normal use |
 
-Rotation runs on the Home Assistant server, including when the browser is closed. Entity values and clock layers are refreshed during rotation. Rotation must be started manually after a Home Assistant restart.
+Rotation runs on the Home Assistant server, including when the browser is closed. Visible dynamic pages are refreshed approximately every five seconds during rotation and timed or indefinite overrides, independently of page duration. Unchanged frames are skipped. Rotation must be started manually after a Home Assistant restart.
 
 ## Dashboard cards
 
 Add the following resource under **Settings → Dashboards → Resources** as a JavaScript module:
 
 ```text
-/pixoo_studio/panel.js?v=0.5.0
+/pixoo_studio/panel.js?v=0.5.1
 ```
 
 Full editor as a dashboard subview:
@@ -100,10 +100,10 @@ data:
 
 - Designed for the 32 × 32 Pixoo-Max; other Divoom models are not verified.
 - Dynamic artwork supports local HA media player and image proxy paths only, preferring `entity_picture_local` by default. Direct external URLs are intentionally not fetched. Availability depends on proxy authentication.
-- Scrolling text uses animated GIFs with fixed timing and at most 60 frames; device playback support may vary. The editor preview is static.
-- Clock updates require active rotation; manually transmitted static pages do not refresh automatically.
+- Scrolling text uses animated GIFs with fixed timing, a shared 32-color palette and at most 60 frames; playback on the Pixoo-Max is not yet verified. The editor preview is static.
+- Clock updates require active rotation or an active service-driven override; manually transmitted pages do not refresh automatically.
 - Transfers are serialized and rate-limited. Unchanged automatic frames are skipped, and rotation stops after three consecutive errors.
-- Version 0.5.0 is a preview. Dynamic artwork and animated GIF playback are experimental.
+- Version 0.5.1 is a preview. Dynamic artwork and animated GIF playback are experimental.
 
 ## Development
 

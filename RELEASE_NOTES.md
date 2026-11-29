@@ -1,12 +1,8 @@
-## v0.5.0 – Visual Overhaul
+# Visual Refinement
 
-- Theme-aware editor and redesigned status card.
-- Compact settings dialog, bottom save bar and optional card header.
-- Layer visibility buttons, drag handles, drop indicators and context menus.
-- Compact proportional font and short date format.
-- Media playback progress, remaining time and dynamic bar ranges.
-- Prefer local HA artwork URLs; selectable image attributes and error feedback.
-- Limit scrolling GIFs to 60 frames.
-- Existing layouts and automation actions retained.
-
-Artwork and scrolling GIF playback remain experimental.
+- Theme-aware native card surfaces and sticky save bar.
+- Reorganized page selection, layer controls and editor layout.
+- Inline image-source validation and load errors.
+- Visible dynamic pages refresh approximately every five seconds without resetting rotation.
+- Removed the long date preset for new layers; existing layouts remain compatible.
+- Reduced animation palette complexity; GIF playback remains experimental.

@@ -120,7 +120,13 @@ def save_animation(frames, path):
     for pixels in frames[:60]:
         im=Image.new('RGB',(32,32)); im.putdata([(v>>16,(v>>8)&255,v&255) for v in pixels]); images.append(im)
     path=Path(path); path.parent.mkdir(parents=True,exist_ok=True); tmp=path.with_suffix('.tmp')
-    images[0].save(tmp,format='GIF',save_all=True,append_images=images[1:],duration=150,loop=0,disposal=2,optimize=False)
+    # A shared, opaque palette reduces the Bluetooth animation payload and avoids
+    # per-frame palette/disposal changes. Static images retain their original path.
+    atlas=Image.new('RGB',(32,32*len(images)))
+    for i,im in enumerate(images): atlas.paste(im,(0,32*i))
+    palette=atlas.quantize(colors=32,method=Image.Quantize.MEDIANCUT,dither=Image.Dither.NONE)
+    indexed=[im.quantize(palette=palette,dither=Image.Dither.NONE) for im in images]
+    indexed[0].save(tmp,format='GIF',save_all=True,append_images=indexed[1:],duration=150,loop=0,disposal=1,optimize=False)
     os.replace(tmp,path)
 
 def render_animation(page,states,now,pictures):

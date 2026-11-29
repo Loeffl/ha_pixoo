@@ -34,7 +34,7 @@ async def async_setup_entry(hass, entry):
     state["entry"] = entry.entry_id
     state["config"] = await state["store"].async_load() or dict(DEFAULT)
     for page in state["config"].get("pages",[]): page.setdefault("id",uuid.uuid4().hex)
-    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title="Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.5.0", require_admin=True)
+    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title="Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.5.1", require_admin=True)
     return True
 
 async def async_unload_entry(hass, entry):
@@ -162,7 +162,9 @@ async def render(hass,page):
     cache=hass.data[DOMAIN].setdefault("pictures",{})
     for e in [e for e in page.get("elements",[]) if e.get("type")=="image" and not e.get("hidden")][:4]:
         eid=e.get("entity"); attrs=snapshot.get(eid,{}).get("attributes",{}); url=attrs.get(e.get("attribute")) if e.get("attribute") else attrs.get("entity_picture_local") or attrs.get("entity_picture","")
-        if not isinstance(url,str): continue
+        if not isinstance(url,str):
+            hass.data[DOMAIN]["image_error"]="Keine Bildquelle: "+str(eid)
+            continue
         u=urlsplit(url)
         if u.scheme or u.netloc or not u.path.startswith(("/api/media_player_proxy/","/api/image_proxy/")):
             hass.data[DOMAIN]["image_error"]="Nicht unterstützte Bildquelle: "+str(eid)
@@ -190,46 +192,67 @@ async def render(hass,page):
             hass.data[DOMAIN]["image_error"]="Bildabruf fehlgeschlagen: "+str(eid)
     return await hass.async_add_executor_job(render_animation,page,snapshot,dt_util.now(),pictures)
 
+def dynamic_page(page):
+    return any(e.get("type") in ("sensor", "bar", "clock", "image") and not e.get("hidden") for e in page.get("elements", []))
+
 async def rotate(hass,state):
-    index=0; failures=0
+    index=0; failures=0; current_id=None; deadline=0; refresh_at=0; previous_override=None
     try:
         while state.get("entry") and (state.get("enabled") or state.get("override")):
             state["wake"].clear()
             cfg=state["config"]; pages=cfg.get("pages",[])
-            override=state.get("override")
-            now=time.monotonic()
+            override=state.get("override"); now=time.monotonic()
             if override and override["until"] is not None and now>=override["until"]:
                 state["override"]=None; override=None
-            delay=max(3,min(3600,number(cfg.get("interval"),15)))
-            p=None
+            changed=override is not previous_override
+            previous_override=override
+            if changed or state.pop("advance",False): current_id=None; deadline=0
+            interval=max(3,min(3600,number(cfg.get("interval"),15)))
+            p=None; new=False
             if override:
                 p=next((p for p in pages if (p.get("id")==override.get("id") if override.get("id") else p.get("name")==override["name"]) and p.get("mode")!="disabled"),None)
-                if p is None:
-                    state["override"]=None; continue
+                if p is None: state["override"]=None; continue
+                new=current_id!=p.get("id") or changed
             elif state.get("enabled"):
                 available=[p for p in pages if eligible(p,hass.states)]
-                if available: p=available[index%len(available)]
+                p=next((p for p in available if p.get("id")==current_id),None)
+                if p is None or now>=deadline:
+                    p=available[index%len(available)] if available else None
+                    new=True
             else: break
+            delay=5
             if p is not None:
-                remaining=3-(now-state["last"])
-                if state["lock"].locked() or remaining>0:
-                    delay=max(.2,min(3,remaining if remaining>0 else 1))
+                due=new or (dynamic_page(p) and now>=refresh_at)
+                if due:
+                    remaining=3-(now-state["last"])
+                    if state["lock"].locked() or remaining>0:
+                        delay=max(.2,min(3,remaining if remaining>0 else 1))
+                    else:
+                        try:
+                            pixels=await render(hass,p)
+                            if state.get("override") is not override or (not override and not state.get("enabled")): continue
+                            await dispatch(hass,pixels)
+                            failures=0; state["error"]=""; state["current"]=p.get("name")
+                            now=time.monotonic(); refresh_at=now+5
+                            if new:
+                                current_id=p.get("id")
+                                if override:
+                                    if override["until"] is None and override["duration"]>0: override["until"]=now+override["duration"]
+                                    deadline=override["until"] or 0
+                                else:
+                                    deadline=now+interval; index+=1
+                                state["deadline"]=deadline
+                            delay=5
+                        except Exception as exc:
+                            failures+=1; state["error"]=str(exc) or type(exc).__name__
+                            _LOGGER.warning("Pixoo display: %s",state["error"])
+                            if failures>=3: break
+                            delay=5
                 else:
-                    try:
-                        pixels=await render(hass,p)
-                        if state.get("override") is not override or (not override and not state.get("enabled")): continue
-                        await dispatch(hass,pixels)
-                        failures=0; state["error"]=""; state["current"]=p.get("name"); state["deadline"]=time.monotonic()+delay
-                        if override and state.get("override") is override:
-                            if override["until"] is None and override["duration"]>0:
-                                override["until"]=time.monotonic()+override["duration"]
-                        elif not override: index+=1
-                    except Exception as exc:
-                        failures+=1; state["error"]=str(exc) or type(exc).__name__
-                        _LOGGER.warning("Pixoo display: %s",state["error"])
-                        if failures>=3: break
-            if override and override["until"] is not None:
-                delay=min(delay,max(.05,override["until"]-time.monotonic()))
+                    delay=max(.05,refresh_at-now) if dynamic_page(p) else 3600
+                if not new and not due and not override: delay=min(delay,max(.05,deadline-time.monotonic()))
+                elif not override and current_id==p.get("id") and deadline>time.monotonic(): delay=min(delay,max(.05,deadline-time.monotonic()))
+            if override and override["until"] is not None: delay=min(delay,max(.05,override["until"]-time.monotonic()))
             try: await asyncio.wait_for(state["wake"].wait(),timeout=delay)
             except TimeoutError: pass
     finally:
@@ -271,5 +294,6 @@ async def ws_page_send(hass,connection,msg):
 @websocket_api.async_response
 async def ws_next(hass,connection,msg):
     state=active(hass)
-    if running(state) and not state.get("override"): state["wake"].set()
+    if running(state) and not state.get("override"):
+        state["advance"]=True; state["wake"].set()
     connection.send_result(msg["id"])
