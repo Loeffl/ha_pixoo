@@ -1,17 +1,32 @@
-# Pixoo Studio 0.1.0 (Preview)
+# Pixoo Studio 0.2.0 (Preview)
 
-Visueller 32×32-Editor für Home Assistant und Pixoo-Max. Benötigt eine bereits funktionierende [Divoom-Integration](https://github.com/d03n3rfr1tz3/hass-divoom). Keine neue Bluetooth-Firmware, kein Cloud-Dienst.
+Visueller 32×32-Editor für Home Assistant und Pixoo-Max. Benötigt die bestehende [Divoom-Integration](https://github.com/d03n3rfr1tz3/hass-divoom). Keine neue Bluetooth-Firmware oder Cloud.
 
-## Editor
+## Update von 0.1.0
 
-Text und Sensorwerte nutzen eine 3×5-Bitmap-Schrift. Skalierung 1–4. Sensoren können auch Attribute anzeigen, mit Präfix/Suffix und Nachkommastellen. Rechtecke, Fortschrittsbalken und manuell gezeichnete Pixel-Ebenen sind möglich. Die ausgewählte Ebene lässt sich auf der Vorschau verschieben; auf einer Pixel-Ebene wird stattdessen gemalt. Ebenen werden von unten nach oben gezeichnet. Änderungen mit Speichern sichern. Senden speichert ebenfalls.
+1. Home-Assistant-Backup erstellen. Optional `/config/.storage/pixoo_studio` separat sichern (nicht manuell bearbeiten, während HA läuft).
+2. Alle Dateien dieses Repositorys in den Root des bisherigen GitHub-Repositories übernehmen. Bestehende eigene Dokumentations-URL in `manifest.json` beibehalten. Release `v0.2.0` erstellen, falls Releases verwendet werden.
+3. HACS → Pixoo Studio → aktualisieren bzw. erneut herunterladen. HA neu starten, Browser hart aktualisieren (Strg+F5).
+4. Die bestehende Integration **nicht löschen**. Die gespeicherten Seiten und Geräte-/Pfadangaben nutzen denselben Storage-Schlüssel und dieselbe Version wie 0.1.0.
+5. Erst einen manuellen Frame senden. Dann Rotation starten und Panel schließen. Rotation nach dem Test wieder stoppen.
 
-Mehrere Seiten können rotiert werden, optional abhängig vom exakten Zustand einer Entität. Rotation läuft in dieser Preview **nur solange das Panel offen ist**, nicht als HA-Hintergrunddienst. Live-Vorschau aktualisiert sich bei HA-Zustandsänderungen. Der Server akzeptiert maximal eine laufende Übertragung, verwirft weitere Anforderungen und hält einen Mindestabstand von drei Sekunden ein. Unveränderte automatische Frames werden übersprungen. Manuelle Übertragung kann ein unverändertes Bild erneut senden.
+Neuinstallation: Repository als benutzerdefinierte Integration in HACS hinzufügen, installieren, HA neu starten, Einstellungen → Geräte & Dienste → Pixoo Studio hinzufügen. Alternativ den Ordner `custom_components/pixoo_studio` nach `/config/custom_components/` kopieren.
 
-## Grenzen
+## Bedienung
 
-Experimentelle erste Version, nicht in einem laufenden HAOS oder mit echter Hardware getestet. Keine GIF-Animationen im Editor, kein Bildimport, keine Paula-Aktionen, keine serverseitige Rotation oder Benachrichtigungsprioritäten. Andere Integrationen können weiterhin direkt auf Divoom zugreifen; der Sendeschutz gilt ausschließlich für Pixoo Studio. GIF begrenzt die Palette auf 256 Farben. Bei Sendefehlern zuerst Gerätekennung und Medienverzeichnis prüfen. Das Panel ist nur für Administratoren zugänglich. Kein externer Netzwerkzugriff durch den Editor.
+- Verbindung: bisher funktionierenden Divoom-Namen beibehalten. Die Auswahl bietet zusätzlich Kandidaten aus Divoom-Notify-Aktionen und ggf. Geräte-Registry; keine garantierte Erkennung sämtlicher Divoom-Geräte. Bei Bedarf manuell den Wert aus `divoom.image` / `data.device` eintragen. Medienverzeichnis wie zuvor, relativ zu `/config`.
+- Entitäten: Suchfeld filtert das Dropdown nach Anzeigename oder Entity-ID. Ausgewählte Entität liefert die Attribute für ein separates Dropdown.
+- Text/Sensor: 3×5-Schrift mit korrigierten Satzzeichen und kleinen Umlaut-Glyphen, Skalierung 1–4. Links: X = Position; Mitte: X = Versatz (normal 0); Rechts: X = Abstand zum rechten Rand. Sensorwerte mit Nachkommastellen, Präfix und Suffix.
+- Balken: Messbereich, Richtung (rechts, links, oben, unten), optionale Farbschwelle. Für abnehmende Werte, die einen zunehmenden Fortschritt ergeben sollen, Minimum und Maximum vertauschen. Der Wert bei Minimum entspricht leer, der bei Maximum voll. Unbekannte Zustände ergeben einen leeren Balken.
+- Ebenen: Duplizieren, Verschieben, Entfernen; Pixel-Art-Ebene mit Stift/Radierer, einem Undo-Schritt und Bildimport. Bilder werden ohne Glättung auf 32×32 skaliert; Seitenverhältnis kann sich ändern, GIF nur statisch (kein Animationsimport). Transparente Pixel unter 50 % Deckkraft werden ignoriert.
+- Speichern sichert die komplette Konfiguration. Manuelles Senden speichert ebenfalls und stoppt eine laufende Rotation. Die Rotation startet explizit per Button und läuft im HA-Backend auch bei geschlossenem Browser. Sie liest die Sensorwerte bei jeder Runde neu und berücksichtigt Seitenbedingungen. Eine einzelne Seite funktioniert als periodisch aktualisierte Anzeige. Nach einem HA-Neustart muss Rotation erneut gestartet werden. Nach drei aufeinanderfolgenden Übertragungs-/Renderfehlern stoppt die Rotation; Details im HA-Protokoll.
 
-## Entwicklung
+## Schutz und Grenzen
 
-Python-Syntax: `python -m compileall custom_components`. JS-Syntax: `node --check custom_components/pixoo_studio/panel.js`. Renderer benötigt Pillow (in HA vorhanden). Siehe `tests/test_renderer.py`.
+Nur Admin-Websocket-Aktionen, ein laufender Versand, 3 Sekunden Mindestabstand, keine Warteschlange, identische automatische Frames werden übersprungen. Rotation mindestens 5 Sekunden pro Durchlauf; 30 Sekunden Timeout für den Divoom-Service-Aufruf (kein garantiertes Hardware-Timeout, falls die Fremdintegration einen abgebrochenen Aufruf im Hintergrund weiterverarbeitet). Kein Autostart. Keine neuen Python-Abhängigkeiten. Andere Integrationen können unabhängig weiter Divoom aufrufen. GIF hat maximal 256 Farben. Vorschau und Server nutzen dieselben Glyphen, aber numerische Rundung und Farbquantisierung können leicht abweichen. Keine Paula-Aktionen, keine Music-Assistant-Cover, kein animierter GIF-Import, keine native HA-Entitätsauswahlkomponente. Browser- und HAOS-Laufzeittests stehen noch aus.
+
+Bei Problemen Rotation stoppen, HA-Protokoll prüfen. Für Rollback v0.1.0 wieder herunterladen und HA neu starten. Alte Version ignoriert die neuen Felder; bei Bedarf gesicherte Konfiguration wiederherstellen.
+
+## Tests
+
+`python -m unittest discover -s tests` · `node --check custom_components/pixoo_studio/panel.js` · `python -m compileall custom_components`.

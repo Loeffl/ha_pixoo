@@ -15,3 +15,62 @@ def save_frame(pixels, path):
     tmp = path.with_suffix(".tmp")
     image.save(tmp, format="GIF")
     os.replace(tmp, path)
+
+import json
+import math
+from PIL import ImageColor
+
+GLYPHS = {'A': '25775', 'B': '65656', 'C': '34443', 'D': '65556', 'E': '74647', 'F': '74644', 'G': '34553', 'H': '55755', 'I': '72227', 'J': '11152', 'K': '55655', 'L': '44447', 'M': '57755', 'N': '57775', 'O': '75557', 'P': '65644', 'Q': '25573', 'R': '65655', 'S': '34216', 'T': '72222', 'U': '55557', 'V': '55552', 'W': '55775', 'X': '55255', 'Y': '55222', 'Z': '71247', '0': '75557', '1': '26227', '2': '71247', '3': '71317', '4': '55711', '5': '74617', '6': '74657', '7': '71111', '8': '75757', '9': '75717', '!': '22202', '?': '71202', '-': '00700', '+': '02720', '.': '00002', ':': '02020', '/': '11244', '%': '51245', ' ': '00000', '°': '66000', 'Ä': '50775', 'Ö': '50757', 'Ü': '50557', 'ß': '65656', '_': '00007', ',': '00024', '=': '07070', '<': '12421', '>': '42124'}
+
+def number(value, default=0):
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else default
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+def render_page(page, states):
+    from PIL import ImageDraw
+    def color(v, default='#ffffff'):
+        try: return ImageColor.getrgb(v or default)[:3]
+        except (ValueError, TypeError): return ImageColor.getrgb(default)
+    image = Image.new('RGB', (32,32), color(page.get('background'), '#000000'))
+    draw = ImageDraw.Draw(image)
+    def rect(x,y,w,h,c):
+        x,y,w,h = map(int,(x,y,w,h))
+        if w>0 and h>0: draw.rectangle((x,y,x+w-1,y+h-1),fill=c)
+    for e in page.get('elements', [])[:128]:
+        x,y = (int(number(e.get(k))) for k in ('x','y'))
+        c=color(e.get('color')); kind=e.get('type'); st=states.get(e.get('entity'), {})
+        raw=st.get('attributes',{}).get(e['attribute'],'--') if e.get('attribute') else st.get('state','--')
+        w,h=(int(number(e.get(k),d)) for k,d in [('width',28),('height',3)])
+        if kind=='rect': rect(x,y,w,h,c); continue
+        if kind=='bar':
+            rect(x,y,w,h,(37,37,37)); lo=number(e.get('min')); hi=number(e.get('max'),100)
+            val=number(raw,float('nan')); f=max(0,min(1,(val-lo)/(hi-lo or 1))) if math.isfinite(val) else 0
+            if e.get('threshold') not in ('',None) and val>=number(e['threshold']): c=color(e.get('highColor'),e.get('color') or '#ffffff')
+            n,m=math.floor(w*f+.5),math.floor(h*f+.5)
+            direction=e.get('direction')
+            if direction=='left': rect(x+w-n,y,n,h,c)
+            elif direction=='up': rect(x,y+h-m,w,m,c)
+            elif direction=='down': rect(x,y,w,m,c)
+            else: rect(x,y,n,h,c)
+            continue
+        if kind=='pixels':
+            for key,v in list(e.get('pixels',{}).items())[:4096]:
+                try: px,py=map(int,key.split(',')); rect(x+px,y+py,1,1,color(v))
+                except (ValueError,TypeError): continue
+            continue
+        if kind=='sensor':
+            val=number(raw,float('nan')); decimals=int(max(0,min(3,number(e.get('decimals')))))
+            text=str(e.get('prefix') or '')+(f'{val:.{decimals}f}' if math.isfinite(val) else str(raw))+str(e.get('suffix') or '')
+        else: text=str(e.get('text') or '')
+        text=text.upper()[:64]; scale=int(max(1,min(4,number(e.get('scale'),1)))); tw=max(0,len(text)*4*scale-scale)
+        if e.get('align')=='center': x+=(32-tw)//2
+        elif e.get('align')=='right': x=32-tw-x
+        for char in text:
+            for row,bits in enumerate(GLYPHS.get(char,GLYPHS['?'])):
+                for col in range(3):
+                    if int(bits)&(4>>col): rect(x+col*scale,y+row*scale,scale,scale,c)
+            x+=4*scale
+    return [(r<<16)|(g<<8)|b for r,g,b in image.getdata()]
