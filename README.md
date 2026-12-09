@@ -1,5 +1,7 @@
 # Pixoo Studio
 
+> ⚠️ **Note:** I built this project with AI assistance (Claude) for my own use and share it in case it's useful to someone. It is tailored to my setup and not widely tested. I provide little to no support and may not respond to issues or pull requests. Use at your own risk.
+
 Pixoo Studio is a Home Assistant custom integration for designing and displaying custom 32 × 32 pixel dashboards on the Divoom Pixoo-Max. It uses the existing [Divoom integration](https://github.com/d03n3rfr1tz3/hass-divoom) for local Bluetooth communication.
 
 ## Features
