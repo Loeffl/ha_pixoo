@@ -11,17 +11,25 @@ from homeassistant.components import panel_custom, frontend, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers.storage import Store
 from homeassistant.exceptions import HomeAssistantError
-from .renderer import save_frame, render_page, number, save_animation, render_animation
+from .renderer import save_frame, diagnostic_frames, number as parse_number, save_animation, render_animation
 
-DOMAIN = "pixoo_studio"
+from .display import DOMAIN, DEFAULT_DISPLAY, change, notify
+from .artwork import source
+PLATFORMS = ["switch", "number"]
+MODULE = "/pixoo_studio/panel.js?v=0.5.2"
 _LOGGER = logging.getLogger(__name__)
 DEFAULT = {"device":"", "directory":"pixelart", "pages":[], "interval":15}
 
 async def async_setup(hass, config):
     hass.data[DOMAIN] = {"store":Store(hass,1,DOMAIN), "lock":asyncio.Lock(), "last":0.0, "hash":None, "entry":None}
-    for command in (ws_load, ws_save, ws_send, ws_status, ws_rotation, ws_page_send, ws_next):
+    for command in (ws_load, ws_save, ws_send, ws_status, ws_rotation, ws_page_send, ws_next, ws_test_gif):
         websocket_api.async_register_command(hass, command)
     await hass.http.async_register_static_paths([StaticPathConfig("/pixoo_studio/panel.js",str(Path(__file__).with_name("panel.js")),False)])
+    for action in ("turn_on","turn_off","set_brightness"):
+        async def display_handler(call, action=action):
+            await change(hass, action, call.data.get("brightness"))
+        fields = {vol.Required("brightness"):vol.All(vol.Coerce(int),vol.Range(min=1,max=100))} if action=="set_brightness" else {}
+        hass.services.async_register(DOMAIN,action,display_handler,schema=vol.Schema(fields))
     for name in ("show_page", "resume_rotation", "start_rotation", "stop_rotation"):
         async def handler(call, name=name):
             await control(hass, name, call.data)
@@ -33,11 +41,21 @@ async def async_setup_entry(hass, entry):
     state = hass.data[DOMAIN]
     state["entry"] = entry.entry_id
     state["config"] = await state["store"].async_load() or dict(DEFAULT)
+    state["display_store"]=Store(hass,1,DOMAIN+".display")
+    saved=await state["display_store"].async_load() or {}
+    state.update(display=dict(DEFAULT_DISPLAY),last_pixels=None,preview=None,hash=None,current=None,redraw=True)
+    if saved.get("device")==state["config"].get("device"):
+        state["display"].update({key:saved[key] for key in DEFAULT_DISPLAY if key in saved})
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    frontend.add_extra_js_url(hass, MODULE)
     for page in state["config"].get("pages",[]): page.setdefault("id",uuid.uuid4().hex)
-    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title="Pixoo Studio", sidebar_icon="mdi:led-on", module_url="/pixoo_studio/panel.js?v=0.5.1", require_admin=True)
+    await panel_custom.async_register_panel(hass, frontend_url_path="pixoo-studio", webcomponent_name="pixoo-studio-panel", sidebar_title="Pixoo Studio", sidebar_icon="mdi:led-on", module_url=MODULE, require_admin=True)
     return True
 
 async def async_unload_entry(hass, entry):
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    frontend.remove_extra_js_url(hass, MODULE)
     await stop_rotation(hass.data[DOMAIN])
     frontend.async_remove_panel(hass, "pixoo-studio")
     hass.data[DOMAIN]["entry"] = None
@@ -69,8 +87,13 @@ async def ws_save(hass, connection, msg):
         connection.send_error(msg["id"],"invalid_path","Use a relative media directory")
         return
     state=active(hass)
-    await state["store"].async_save(config)
-    state["config"]=config
+    async with state["lock"]:
+        await state["store"].async_save(config)
+        if state["config"].get("device") != config.get("device"):
+            state.update(display=dict(DEFAULT_DISPLAY),last_pixels=None,preview=None,hash=None,current=None,override=None)
+        state["config"]=config
+        state["redraw"]=True
+        notify(hass,state)
     connection.send_result(msg["id"])
 
 async def dispatch(hass, pixels, force=False):
@@ -78,25 +101,31 @@ async def dispatch(hass, pixels, force=False):
     if state["lock"].locked() or time.monotonic()-state["last"]<3:
         raise HomeAssistantError("Wait at least 3 seconds between sends")
     async with state["lock"]:
-        try:
-            cfg=state["config"]
-            device=cfg.get("device")
-            if not device: raise HomeAssistantError("Select a Divoom device and save settings first")
-            animated=bool(pixels and isinstance(pixels[0],list))
-            frames=pixels if animated else [pixels]
-            if len(frames)>60 or any(len(f)!=1024 or any(type(p) is not int or not 0<=p<=0xffffff for p in f) for f in frames): raise ValueError("Invalid frame")
-            digest=hashlib.sha256(str((device,cfg.get("directory"),pixels)).encode()).hexdigest()
-            if digest==state["hash"] and not force: return {"status":"unchanged"}
-            directory=cfg.get("directory","pixelart")
-            path=hass.config.path(directory,"pixoo_studio_frame.gif")
-            await hass.async_add_executor_job(save_animation if animated else save_frame,pixels,path)
-            async with asyncio.timeout(30):
-                await hass.services.async_call("divoom","image",{"device":device,"file":"pixoo_studio_frame.gif"},blocking=True)
-            state["hash"]=digest
-            state["preview"]=frames[0]
-            return {"status":"sent"}
-        finally:
-            state["last"]=time.monotonic()
+        return await transmit(hass,state,pixels,force)
+
+async def transmit(hass,state,pixels,force):
+    if not state["display"]["power"]:
+        raise HomeAssistantError("Display ausgeschaltet")
+    try:
+        cfg=state["config"]
+        device=cfg.get("device")
+        if not device: raise HomeAssistantError("Select a Divoom device and save settings first")
+        animated=bool(pixels and isinstance(pixels[0],list))
+        frames=pixels if animated else [pixels]
+        if len(frames)>60 or any(len(f)!=1024 or any(type(p) is not int or not 0<=p<=0xffffff for p in f) for f in frames): raise ValueError("Invalid frame")
+        digest=hashlib.sha256(str((device,cfg.get("directory"),pixels)).encode()).hexdigest()
+        if digest==state["hash"] and not force: return {"status":"unchanged"}
+        directory=cfg.get("directory","pixelart")
+        path=hass.config.path(directory,"pixoo_studio_frame.gif")
+        await hass.async_add_executor_job(save_animation if animated else save_frame,pixels,path)
+        async with asyncio.timeout(30):
+            await hass.services.async_call("divoom","image",{"device":device,"file":"pixoo_studio_frame.gif"},blocking=True)
+        state["hash"]=digest
+        state["preview"]=frames[0]
+        state["last_pixels"]=pixels
+        return {"status":"sent"}
+    finally:
+        state["last"]=time.monotonic()
 
 @websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/send",vol.Required("pixels"): [int],vol.Optional("force",default=False):bool})
 @websocket_api.require_admin
@@ -156,21 +185,18 @@ async def render(hass,page):
     pictures={}
     hass.data[DOMAIN]["image_error"]=""
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
-    from urllib.parse import urlsplit
     from io import BytesIO
     from PIL import Image
     cache=hass.data[DOMAIN].setdefault("pictures",{})
     for e in [e for e in page.get("elements",[]) if e.get("type")=="image" and not e.get("hidden")][:4]:
-        eid=e.get("entity"); attrs=snapshot.get(eid,{}).get("attributes",{}); url=attrs.get(e.get("attribute")) if e.get("attribute") else attrs.get("entity_picture_local") or attrs.get("entity_picture","")
-        if not isinstance(url,str):
-            hass.data[DOMAIN]["image_error"]="Keine Bildquelle: "+str(eid)
-            continue
-        u=urlsplit(url)
-        if u.scheme or u.netloc or not u.path.startswith(("/api/media_player_proxy/","/api/image_proxy/")):
+        eid=e.get("entity"); attrs=snapshot.get(eid,{}).get("attributes",{})
+        artwork=source(attrs,e.get("attribute"))
+        if not artwork:
             hass.data[DOMAIN]["image_error"]="Nicht unterstützte Bildquelle: "+str(eid)
             continue
+        url=artwork[0]
         key=eid+"|"+(e.get("attribute") or "")
-        if url in cache and time.monotonic()-cache[url][0]<60: pictures[key]=cache[url][1]; continue
+        if artwork in cache and time.monotonic()-cache[artwork][0]<60: pictures[key]=cache[artwork][1]; continue
         try:
             base=hass.config.internal_url or f"http://127.0.0.1:{hass.http.server_port}"
             async with asyncio.timeout(5):
@@ -186,7 +212,7 @@ async def render(hass,page):
                     return im.convert("RGB").resize((32,32),Image.Resampling.LANCZOS)
             pic=await hass.async_add_executor_job(decode)
             if len(cache)>=16: cache.pop(next(iter(cache)))
-            cache[url]=(time.monotonic(),pic); pictures[key]=pic
+            cache[artwork]=(time.monotonic(),pic); pictures[key]=pic
         except Exception as exc:
             _LOGGER.debug("Image proxy failed for %s: %s",eid,type(exc).__name__)
             hass.data[DOMAIN]["image_error"]="Bildabruf fehlgeschlagen: "+str(eid)
@@ -200,6 +226,12 @@ async def rotate(hass,state):
     try:
         while state.get("entry") and (state.get("enabled") or state.get("override")):
             state["wake"].clear()
+            if not state["display"]["power"]:
+                await state["wake"].wait()
+                continue
+            if state.pop("redraw",False):
+                current_id=None
+                deadline=0
             cfg=state["config"]; pages=cfg.get("pages",[])
             override=state.get("override"); now=time.monotonic()
             if override and override["until"] is not None and now>=override["until"]:
@@ -207,7 +239,7 @@ async def rotate(hass,state):
             changed=override is not previous_override
             previous_override=override
             if changed or state.pop("advance",False): current_id=None; deadline=0
-            interval=max(3,min(3600,number(cfg.get("interval"),15)))
+            interval=max(3,min(3600,parse_number(cfg.get("interval"),15)))
             p=None; new=False
             if override:
                 p=next((p for p in pages if (p.get("id")==override.get("id") if override.get("id") else p.get("name")==override["name"]) and p.get("mode")!="disabled"),None)
@@ -230,7 +262,7 @@ async def rotate(hass,state):
                     else:
                         try:
                             pixels=await render(hass,p)
-                            if state.get("override") is not override or (not override and not state.get("enabled")): continue
+                            if cfg is not state["config"] or not state["display"]["power"] or state.get("override") is not override or (not override and not state.get("enabled")): continue
                             await dispatch(hass,pixels)
                             failures=0; state["error"]=""; state["current"]=p.get("name")
                             now=time.monotonic(); refresh_at=now+5
@@ -264,7 +296,7 @@ async def rotate(hass,state):
 @websocket_api.async_response
 async def ws_status(hass,connection,msg):
     state=active(hass)
-    connection.send_result(msg["id"],{"running":running(state),"override":(state.get("override") or {}).get("name"),"error":state.get("error","") or state.get("image_error",""),"current":state.get("current"),"preview":state.get("preview"),"remaining":max(0,round(state.get("deadline",0)-time.monotonic()))})
+    connection.send_result(msg["id"],{**state["display"],"device":state["config"].get("device"),"running":running(state),"override":(state.get("override") or {}).get("name"),"error":state.get("error","") or state.get("image_error",""),"current":state.get("current"),"preview":state.get("preview"),"remaining":max(0,round(state.get("deadline",0)-time.monotonic()))})
 
 @websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/rotation",vol.Required("enabled"):bool})
 @websocket_api.require_admin
@@ -297,3 +329,17 @@ async def ws_next(hass,connection,msg):
     if running(state) and not state.get("override"):
         state["advance"]=True; state["wake"].set()
     connection.send_result(msg["id"])
+
+@websocket_api.websocket_command({vol.Required("type"):"pixoo_studio/test_gif", vol.Required("frames"):vol.In([2,10,60])})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_test_gif(hass,connection,msg):
+    state=active(hass)
+    try:
+        if running(state) or state.get("override"):
+            raise HomeAssistantError("Bitte zuerst die Rotation oder Sonderanzeige stoppen.")
+        result=await dispatch(hass,diagnostic_frames(msg["frames"]),True)
+        state["current"]="GIF-Test"
+        connection.send_result(msg["id"],result)
+    except Exception as exc:
+        connection.send_error(msg["id"],"send_failed",str(exc) or type(exc).__name__)

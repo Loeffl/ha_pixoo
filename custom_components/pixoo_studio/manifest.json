@@ -1,9 +1,9 @@
 {
   "domain": "pixoo_studio",
   "name": "Pixoo Studio",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "config_flow": true,
-  "documentation": "https://github.com/topics/pixoo",
+  "documentation": "https://github.com/Loeffl/ha_pixoo",
   "codeowners": [],
   "dependencies": [
     "frontend",

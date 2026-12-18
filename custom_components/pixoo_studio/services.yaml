@@ -25,3 +25,24 @@ start_rotation:
 stop_rotation:
   name: Rotation stoppen
   description: Stoppt Rotation und temporäre Anzeige. Das letzte Bild bleibt sichtbar.
+
+turn_on:
+  name: Display einschalten
+  description: Stellt die gespeicherte Helligkeit wieder her.
+turn_off:
+  name: Display ausschalten
+  description: Pausiert Bildübertragungen bis zum Einschalten.
+set_brightness:
+  name: Helligkeit setzen
+  description: Speichert im ausgeschalteten Zustand den Wert für das nächste Einschalten.
+  fields:
+    brightness:
+      name: Helligkeit
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          unit_of_measurement: "%"
+          mode: slider

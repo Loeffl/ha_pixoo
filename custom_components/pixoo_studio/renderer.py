@@ -134,3 +134,20 @@ def render_animation(page,states,now,pictures):
     if not any(e.get('scroll') and not e.get('hidden') for e in page.get('elements',[])): return first
     frames=[render_page(page,states,now,i/59,pictures) for i in range(60)]
     return frames if any(f!=first for f in frames) else first
+
+
+def diagnostic_frames(count):
+    """Move a bright square across the panel with a progress bar."""
+    if count not in (2, 10, 60):
+        raise ValueError("Unsupported frame count")
+    frames = []
+    for i in range(count):
+        x = round(26 * i / (count - 1))
+        frame = [0] * 1024
+        for row in range(12, 18):
+            start = row * 32 + x
+            frame[start:start+6] = [0x00FFCC] * 6
+        frame[960:961+i//2] = [0xFFAA00] * (1+i//2)
+        frame[i % 32 + (i // 32)*32] = 0xFFFFFF
+        frames.append(frame)
+    return frames
